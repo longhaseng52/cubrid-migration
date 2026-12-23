@@ -40,9 +40,13 @@ import jxl.write.WritableSheet;
 import jxl.write.WritableWorkbook;
 
 import org.apache.poi.ss.usermodel.Cell;
+import org.apache.poi.ss.usermodel.CellType;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.ss.util.CellReference;
 import org.apache.poi.xssf.streaming.SXSSFWorkbook;
+import org.apache.poi.xssf.streaming.SheetDataWriter;
+import org.apache.poi.xssf.usermodel.XSSFRichTextString;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.slf4j.Logger;
 
@@ -52,6 +56,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
 /**
  * Merge template files to output files in thread.
@@ -63,6 +68,8 @@ public class FileMergeRunnable implements Runnable, IMigrationTask {
     private static final Logger LOG = LogUtil.getLogger(FileMergeRunnable.class);
     private static final Map<String, SXSSFWorkbook> openXLSX =
             new ConcurrentHashMap<String, SXSSFWorkbook>();
+    // An underscore that XLSX readers would take as the start of an _xHHHH_ character escape
+    private static final Pattern XLSX_ESCAPE_START = Pattern.compile("_(?=x[0-9A-Fa-f]{4}_)");
 
     private final String sourceFile;
     private final String targetFile;
@@ -167,7 +174,7 @@ public class FileMergeRunnable implements Runnable, IMigrationTask {
     private void mergeXLSXFile() throws Exception {
         SXSSFWorkbook tarWB = openXLSX.get(targetFile);
         if (tarWB == null) {
-            tarWB = new SXSSFWorkbook(100);
+            tarWB = new EscapingXlsxWorkbook(100);
             openXLSX.put(targetFile, tarWB);
         }
 
@@ -201,6 +208,17 @@ public class FileMergeRunnable implements Runnable, IMigrationTask {
         }
     }
 
+    /**
+     * Escapes literal _xHHHH_ sequences, which XLSX readers would otherwise decode to a character.
+     * POI decodes them when reading a cell but does not escape them when writing one.
+     *
+     * @param text cell text, may be null
+     * @return the text to write to an XLSX cell
+     */
+    public static String escapeXlsxText(String text) {
+        return text == null ? null : XLSX_ESCAPE_START.matcher(text).replaceAll("_x005F_");
+    }
+
     /** Flush, write to disk, and close target XLSX workbook */
     public static void flushAndCloseXLSX(String targetFile) {
         if (targetFile == null) {
@@ -226,6 +244,47 @@ public class FileMergeRunnable implements Runnable, IMigrationTask {
             } catch (IOException e) {
                 LOG.error("Failed to close XLSX workbook: " + targetFile, e);
             }
+        }
+    }
+
+    /**
+     * Streaming workbook that writes the cells whose text needs {@link #escapeXlsxText} as shared
+     * strings, because some readers (Apple Numbers) decode the escape only there. All other cells
+     * stay inline: shared strings are kept in memory until the file is saved.
+     */
+    private static final class EscapingXlsxWorkbook extends SXSSFWorkbook {
+
+        EscapingXlsxWorkbook(int rowAccessWindowSize) {
+            super(rowAccessWindowSize);
+        }
+
+        @Override
+        protected SheetDataWriter createSheetDataWriter() throws IOException {
+            return new SheetDataWriter() {
+                @Override
+                public void writeCell(int columnIndex, Cell cell) throws IOException {
+                    if (cell != null && cell.getCellType() == CellType.STRING) {
+                        String text = cell.getStringCellValue();
+                        String escaped = escapeXlsxText(text);
+                        if (!escaped.equals(text)) {
+                            writeSharedString(columnIndex, cell, escaped);
+                            return;
+                        }
+                    }
+                    super.writeCell(columnIndex, cell);
+                }
+
+                private void writeSharedString(int columnIndex, Cell cell, String escaped)
+                        throws IOException {
+                    int index =
+                            getXSSFWorkbook()
+                                    .getSharedStringSource()
+                                    .addSharedStringItem(new XSSFRichTextString(escaped));
+                    String ref =
+                            new CellReference(cell.getRowIndex(), columnIndex).formatAsString();
+                    _out.write("<c r=\"" + ref + "\" t=\"s\"><v>" + index + "</v></c>");
+                }
+            };
         }
     }
 }

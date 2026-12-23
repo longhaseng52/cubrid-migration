@@ -60,6 +60,7 @@ import com.cubrid.cubridmigration.core.engine.exception.NormalMigrationException
 import com.cubrid.cubridmigration.core.engine.exception.UserDefinedHandlerException;
 import com.cubrid.cubridmigration.core.engine.executors.IRunnableExecutor;
 import com.cubrid.cubridmigration.core.engine.importer.Importer;
+import com.cubrid.cubridmigration.core.engine.task.FileMergeRunnable;
 import com.cubrid.cubridmigration.core.engine.task.RunnableResultHandler;
 import com.cubrid.cubridmigration.core.trans.DBTransformHelper;
 import com.cubrid.cubridmigration.cubrid.CUBRIDSQLHelper;
@@ -77,6 +78,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.xssf.usermodel.XSSFRichTextString;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.slf4j.Logger;
 
@@ -390,7 +392,9 @@ public abstract class OfflineImporter extends Importer {
                     int index = 0;
                     for (String val : res) {
                         Cell cell = row.createCell(index++);
-                        cell.setCellValue(val != null ? val : "");
+                        cell.setCellValue(
+                                new XSSFRichTextString(
+                                        FileMergeRunnable.escapeXlsxText(val != null ? val : "")));
                     }
                     total++;
                 }
